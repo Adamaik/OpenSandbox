@@ -779,8 +779,12 @@ func (r *BatchSandboxReconciler) continueResume(ctx context.Context, bs *sandbox
 	}
 	if bs.Spec.Template == nil && strategy.NewPoolStrategy(bs).IsPooledMode() {
 		const msg = "Cannot resume: pooled sandbox has no concrete pod template"
-		_ = r.ackPauseWithPhase(ctx, bs, sandboxv1alpha1.BatchSandboxPhaseFailed, "")
-		_ = r.setCondition(ctx, bs, sandboxv1alpha1.BatchSandboxConditionResumeFailed, sandboxv1alpha1.ConditionTrue, "NoTemplate", msg)
+		if err := r.ackPauseWithPhase(ctx, bs, sandboxv1alpha1.BatchSandboxPhaseFailed, ""); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.setCondition(ctx, bs, sandboxv1alpha1.BatchSandboxConditionResumeFailed, sandboxv1alpha1.ConditionTrue, "NoTemplate", msg); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, nil
 	}
 	if snapshot.Status.Format == sandboxv1alpha1.SandboxSnapshotFormatQEMUV1 {
@@ -835,8 +839,12 @@ func (r *BatchSandboxReconciler) continueResume(ctx context.Context, bs *sandbox
 	}); err != nil {
 		if stderrors.Is(err, errMissingTemplateForResume) {
 			const msg = "Cannot resume: pooled sandbox has no concrete pod template"
-			_ = r.ackPauseWithPhase(ctx, bs, sandboxv1alpha1.BatchSandboxPhaseFailed, "")
-			_ = r.setCondition(ctx, bs, sandboxv1alpha1.BatchSandboxConditionResumeFailed, sandboxv1alpha1.ConditionTrue, "NoTemplate", msg)
+			if ackErr := r.ackPauseWithPhase(ctx, bs, sandboxv1alpha1.BatchSandboxPhaseFailed, ""); ackErr != nil {
+				return ctrl.Result{}, ackErr
+			}
+			if condErr := r.setCondition(ctx, bs, sandboxv1alpha1.BatchSandboxConditionResumeFailed, sandboxv1alpha1.ConditionTrue, "NoTemplate", msg); condErr != nil {
+				return ctrl.Result{}, condErr
+			}
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err

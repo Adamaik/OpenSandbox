@@ -1931,3 +1931,83 @@ func TestSyncPauseOrClear_SnapshotFailedAlignsFindPodForSandbox(t *testing.T) {
 		})
 	}
 }
+
+func TestContinueResume_PropagatesStatusErrorWhenTemplateIsNil(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, sandboxv1alpha1.AddToScheme(scheme))
+	bs := &sandboxv1alpha1.BatchSandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "sbx-continue-resume-err",
+			Namespace:  "default",
+			Generation: 3,
+		},
+		Spec: sandboxv1alpha1.BatchSandboxSpec{
+			Pause:    ptr.To(false),
+			PoolRef:  "test-pool",
+			Replicas: ptr.To(int32(1)),
+		},
+		Status: sandboxv1alpha1.BatchSandboxStatus{
+			Phase:                   sandboxv1alpha1.BatchSandboxPhaseResuming,
+			PauseObservedGeneration: 2,
+		},
+	}
+	snap := &sandboxv1alpha1.SandboxSnapshot{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      internalPauseSnapshotName(bs.Name),
+			Namespace: "default",
+		},
+		Status: sandboxv1alpha1.SandboxSnapshotStatus{
+			Phase: sandboxv1alpha1.SandboxSnapshotPhaseSucceed,
+		},
+	}
+
+	var failStatusUpdate atomic.Bool
+	failStatusUpdate.Store(true)
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&sandboxv1alpha1.BatchSandbox{}, &sandboxv1alpha1.SandboxSnapshot{}).
+		WithObjects(bs, snap).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, client client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if subResourceName == "status" && failStatusUpdate.Load() {
+					return fmt.Errorf("injected transient status update error")
+				}
+				return client.Status().Update(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	r := &BatchSandboxReconciler{
+		Client:              c,
+		APIReader:           c,
+		Scheme:              scheme,
+		Recorder:            record.NewFakeRecorder(10),
+		StatusRVExpectation: expectations.NewResourceVersionExpectation(),
+	}
+
+	_, err := r.continueResume(context.Background(), bs.DeepCopy())
+	require.Error(t, err)
+
+	failStatusUpdate.Store(false)
+	res, err := r.continueResume(context.Background(), bs.DeepCopy())
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{}, res)
+
+	updated := &sandboxv1alpha1.BatchSandbox{}
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: bs.Name}, updated))
+	assert.Equal(t, sandboxv1alpha1.BatchSandboxPhaseFailed, updated.Status.Phase)
+	assert.Equal(t, "test-pool", updated.Spec.PoolRef)
+	assert.Nil(t, updated.Spec.Template)
+	var resumeFailed *sandboxv1alpha1.BatchSandboxCondition
+	for i := range updated.Status.Conditions {
+		if updated.Status.Conditions[i].Type == sandboxv1alpha1.BatchSandboxConditionResumeFailed {
+			resumeFailed = &updated.Status.Conditions[i]
+			break
+		}
+	}
+	require.NotNil(t, resumeFailed)
+	assert.Equal(t, sandboxv1alpha1.ConditionTrue, resumeFailed.Status)
+	assert.Equal(t, "NoTemplate", resumeFailed.Reason)
+}
